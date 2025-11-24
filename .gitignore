@@ -1,0 +1,17 @@
+# Arquivo .gitignore para Node.js Backend
+
+# Dependências
+/node_modules
+/npm-debug.log
+/yarn-error.log
+
+# Logs
+logs
+*.log
+
+# Banco de Dados (SQLite)
+/dev.sqlite3
+
+# Arquivos de Configuração e Chaves Secretas
+.env
+.DS_Store
