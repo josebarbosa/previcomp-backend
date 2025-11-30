@@ -36,6 +36,38 @@ const mockUsers = [
 ]; 
 // ------------------------------------
 
+// ------------------------------------
+// DADOS MOCK PARA CORREÇÃO MONETÁRIA (Simulação do INPC)
+// ------------------------------------
+const mockIndex = {
+    '2020-07': 1.250, 
+    '2020-08': 1.245, 
+    '2020-09': 1.240,
+    '2019-12': 1.350,
+    '2020-01': 1.340,
+    '2010-01': 2.500, // Exemplo de um índice antigo
+    // A chave é YYYY-MM. O valor é o fator de correção.
+};
+
+// Função para simular a aplicação da correção monetária
+const applyMonetaryCorrection = (value, competencia) => {
+    if (!value || !competencia) return 0;
+    
+    // Competência está em formato YYYY-MM-DD (primeiro dia do mês). Extrai YYYY-MM.
+    const monthYear = competencia.substring(0, 7);
+    
+    // Busca o fator de correção na tabela mockada
+    const index = mockIndex[monthYear]; 
+
+    // Se houver índice, aplica; se não, retorna o valor original sem correção (fator 1.0)
+    if (index) {
+        return value * index;
+    }
+    
+    // Se a competência não estiver na nossa lista, para fins de demonstração, retorna o valor original.
+    return value; 
+};
+// ------------------------------------
 
 // --- Configuração do Express Session ---
 app.use(session({
