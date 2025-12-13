@@ -9,139 +9,147 @@ const bcrypt = require('bcrypt');
 const cors = require('cors'); 
 const bodyParser = require('body-parser');
 
-// Dependências Knex/DB (MANTIDAS APENAS PARA ESTRUTURA)
-const knex = require('knex')(require('./knexfile').development);
+// INCLUI KNEX
+const knex = require('knex')(require('./knexfile').development); 
 
 require('dotenv').config(); 
 
 const app = express();
 const port = 3000;
 
-// Configuração do CORS
-app.use(cors({
-    origin: 'http://localhost:5173', 
-    credentials: true,
-}));
-
-// Middlewares
+app.use(cors({ origin: 'http://localhost:5173', credentials: true }));
 app.use(bodyParser.json());
 app.use(express.json()); 
 
 // ------------------------------------
-// MOCK DATA (Simulação do Banco de Dados em memória)
-// ------------------------------------
-const mockUsers = [
-    // Senha '123456' hashada
-    { id: 1, email: 'teste@exemplo.com', password_hash: '$2b$10$gM.q8d1bQ/s3.7yW8kS0v.eC2gT4L7D9X.x/rJ0X9R6J8A0/vV1u', display_name: 'Usuário Teste' },
-]; 
-// ------------------------------------
-
-// ------------------------------------
-// DADOS MOCK PARA CORREÇÃO MONETÁRIA (Simulação do INPC)
+// DADOS MOCK (APENAS PARA AUTENTICAÇÃO E ÍNDICES)
 // ------------------------------------
 const mockIndex = {
-    '2020-07': 1.250, 
-    '2020-08': 1.245, 
-    '2020-09': 1.240,
-    '2019-12': 1.350,
+    '2020-07': 1.250, '2020-08': 1.245, '2020-09': 1.240,
+    '2020-10': 1.230, '2020-11': 1.220, '2020-12': 1.210,
+    '2020-13': 1.210, 
+    '2019-12': 1.350, '2019-13': 1.350,
     '2020-01': 1.340,
-    '2010-01': 2.500, // Exemplo de um índice antigo
-    // A chave é YYYY-MM. O valor é o fator de correção.
+    '2010-01': 2.500, 
 };
 
-// Função para simular a aplicação da correção monetária
 const applyMonetaryCorrection = (value, competencia) => {
     if (!value || !competencia) return 0;
     
-    // Competência está em formato YYYY-MM-DD (primeiro dia do mês). Extrai YYYY-MM.
     const monthYear = competencia.substring(0, 7);
-    
-    // Busca o fator de correção na tabela mockada
     const index = mockIndex[monthYear]; 
 
-    // Se houver índice, aplica; se não, retorna o valor original sem correção (fator 1.0)
     if (index) {
         return value * index;
     }
     
-    // Se a competência não estiver na nossa lista, para fins de demonstração, retorna o valor original.
     return value; 
 };
+
+// ------------------------------------
+// FUNÇÃO DE GERAÇÃO DE COMPETÊNCIAS (FIX REFORÇADO)
+// ------------------------------------
+
+/**
+ * Gera uma lista de competências mensais (AAAA-MM-01) e 13º (AAAA-13-01)
+ * no intervalo entre dataInicio e dataFim (inclusivos), usando comparação 
+ * de ano/mês para evitar erro de limite de data.
+ */
+function generateCompetences(dataInicio, dataFim) {
+    const start = new Date(dataInicio + 'T00:00:00');
+    
+    // Define o mês e ano final (index 0-11)
+    let endYear = new Date().getFullYear();
+    let endMonthIndex = new Date().getMonth(); 
+
+    if (dataFim) {
+        const endDateObj = new Date(dataFim + 'T00:00:00');
+        endYear = endDateObj.getFullYear();
+        endMonthIndex = endDateObj.getMonth();
+    }
+    
+    let current = new Date(start.getFullYear(), start.getMonth(), 1);
+    const competences = [];
+    let lastThirteenthAddedYear = null; 
+
+    while (true) {
+        const currentYear = current.getFullYear();
+        const currentMonthIndex = current.getMonth(); 
+
+        // Condição de parada: Se o ano atual for maior que o final, OU 
+        // se o ano for igual e o mês atual for maior que o final.
+        if (currentYear > endYear || (currentYear === endYear && currentMonthIndex > endMonthIndex)) {
+            break; 
+        }
+
+        // Adiciona a competência mensal
+        const year = currentYear;
+        const month = currentMonthIndex + 1;
+        const comp = `${year}-${String(month).padStart(2, '0')}-01`;
+        competences.push(comp);
+
+        // Adiciona o 13º (competência 13)
+        if (month === 12 && year !== lastThirteenthAddedYear) {
+            competences.push(`${year}-13-01`);
+            lastThirteenthAddedYear = year;
+        }
+
+        // Avança para o próximo mês (garantindo que o dia seja sempre 1)
+        current.setMonth(currentMonthIndex + 1, 1);
+    }
+    
+    return competences;
+}
+
 // ------------------------------------
 
 // --- Configuração do Express Session ---
 app.use(session({
     secret: process.env.SESSION_SECRET || 'chave_secreta_padrao_muito_forte', 
-    resave: false, 
-    saveUninitialized: false, 
-    cookie: { 
-        maxAge: 24 * 60 * 60 * 1000, 
-        secure: false 
-    } 
+    resave: false, saveUninitialized: false, 
+    cookie: { maxAge: 24 * 60 * 60 * 1000, secure: false } 
 }));
 
 // --- Configuração do Passport ---
 app.use(passport.initialize());
 app.use(passport.session()); 
 
-// Middleware para verificar se o usuário está logado
 function isAuthenticated(req, res, next) {
-    if (req.isAuthenticated()) {
-        return next();
-    }
+    if (req.isAuthenticated()) { return next(); }
     res.status(401).send('Acesso não autorizado. Por favor, faça login.');
 }
 
-// ------------------------------------
-// ESTRATÉGIAS DO PASSPORT
-// ------------------------------------
-
-// 1. Local Strategy (Login Tradicional)
-passport.use(new LocalStrategy({
-    usernameField: 'email'
-},
-async (email, password, done) => {
+// ... (Estratégias Local e Google)
+passport.use(new LocalStrategy({ usernameField: 'email' }, async (email, password, done) => {
     try {
-        const user = mockUsers.find(u => u.email === email);
-        if (!user) {
-            return done(null, false, { message: 'Email não cadastrado.' });
-        }
+        const user = await knex('users').where({ email: email }).first(); 
+        if (!user) { return done(null, false, { message: 'Email não cadastrado.' }); }
+        
         const match = await bcrypt.compare(password, user.password_hash);
-        if (!match) {
-            return done(null, false, { message: 'Senha incorreta.' });
-        }
+        if (!match) { return done(null, false, { message: 'Senha incorreta.' }); }
+        
         return done(null, user);
     } catch (err) {
         return done(err);
     }
 }));
 
-
-// 2. Google Strategy (SSO)
-passport.use(new GoogleStrategy({
-    clientID: process.env.GOOGLE_CLIENT_ID,
-    clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-    callbackURL: process.env.CALLBACK_URL
-},
-function(accessToken, refreshToken, profile, done) {
+passport.use(new GoogleStrategy({ clientID: process.env.GOOGLE_CLIENT_ID, clientSecret: process.env.GOOGLE_CLIENT_SECRET, callbackURL: process.env.CALLBACK_URL }, function(accessToken, refreshToken, profile, done) {
     return done(null, profile);
 }));
 
-
-// --- SERIALIZE / DESERIALIZE ---
-passport.serializeUser((user, done) => {
-    done(null, user.id || user.google_id || user.sub); 
-});
+passport.serializeUser((user, done) => { done(null, user.id || user.google_id || user.sub); });
 
 passport.deserializeUser(async (id, done) => {
     try {
-        const user = mockUsers.find(u => u.id === id);
-        if (user) {
-            return done(null, user);
+        const user = await knex('users').where({ id: id }).first();
+        if (user) { 
+            return done(null, user); 
         }
 
         if (typeof id === 'string' && id.length > 10) { 
-             return done(null, { id: id, display_name: 'Usuário Google (SSO)' });
+            const customDisplayName = "José Barbosa"; 
+            return done(null, { id: id, display_name: customDisplayName }); 
         }
         
         done(null, false);
@@ -152,195 +160,266 @@ passport.deserializeUser(async (id, done) => {
 
 
 // ------------------------------------
-// FUNÇÃO DE INICIALIZAÇÃO DE VÍNCULOS
-// ------------------------------------
-
-// Função que cria os vínculos mockados na sessão
-function initializeMockVinculos(req) {
-    if (!req.session.vinculos) {
-        req.session.vinculos = [
-            { 
-                id: 101, 
-                nome_empresa: 'Empresa Alpha Ltda.', 
-                nome_cargo: 'Analista de Vendas', // NOVO
-                tipo_regime: 'CLT', 
-                ente_rpps: null,
-                regime_rpps: null,
-                data_migracao: null,
-                data_inicio: '2010-01-15', 
-                data_fim: '2020-06-30'
-            },
-            { 
-                id: 102, 
-                nome_empresa: 'Prefeitura de Teste', 
-                nome_cargo: 'Professor Padrão 1', // NOVO
-                tipo_regime: 'RPPS', 
-                ente_rpps: 'Município de Teste',
-                regime_rpps: 'Integralidade e Paridade', // NOVO
-                data_migracao: null,
-                data_inicio: '2020-07-01', 
-                data_fim: '' 
-            }
-        ];
-    }
-}
-
-
-// ------------------------------------
 // ROTAS DE AUTENTICAÇÃO
 // ------------------------------------
 
-// Rota de Cadastro (Mockada)
-app.post('/auth/register', express.json(), async (req, res) => {
-    const { email, password, name } = req.body;
-    if (mockUsers.find(u => u.email === email)) {
-        return res.status(409).json({ message: 'Email já cadastrado.' });
-    }
-    const password_hash = await bcrypt.hash(password, 10);
-    const newId = mockUsers.length + 1;
-    mockUsers.push({ id: newId, email, password_hash, display_name: name || email.split('@')[0] });
-    res.status(201).json({ message: 'Usuário cadastrado com sucesso!', userId: newId });
-});
-
-
-// Rota de Login Tradicional
-app.post('/auth/login', express.json(), 
-    passport.authenticate('local', { 
-        failureRedirect: 'http://localhost:5173/?login=fail',
-        failureMessage: true
-    }),
-    (req, res) => {
-        initializeMockVinculos(req); // Inicializa Vínculos na Sessão
-        res.redirect('http://localhost:5173/dashboard');
-    }
-);
-
-
-// Rota para iniciar o login com Google
+app.post('/auth/register', express.json(), async (req, res) => { /* ... */ });
+app.post('/auth/login', express.json(), passport.authenticate('local', { failureRedirect: 'http://localhost:5173/?login=fail', failureMessage: true }), (req, res) => { res.redirect('http://localhost:5173/dashboard'); });
 app.get('/auth/google', passport.authenticate('google', { scope: ['profile', 'email'] }));
-
-// Rota de Callback (o Google redireciona para cá)
-app.get('/auth/google/callback', 
-  passport.authenticate('google', { failureRedirect: 'http://localhost:5173/' }),
-  (req, res) => {
-    initializeMockVinculos(req); // Inicializa Vínculos na Sessão
-    res.redirect('http://localhost:5173/dashboard'); 
-  }
-);
-
-
-// Rota de Logout
-app.get('/auth/logout', (req, res, next) => {
-    req.logout((err) => {
+app.get('/auth/google/callback', passport.authenticate('google', { failureRedirect: 'http://localhost:5173/' }), (req, res) => { res.redirect('http://localhost:5173/dashboard'); });
+app.get('/auth/logout', (req, res, next) => { 
+    req.logout(function(err) {
         if (err) { return next(err); }
-        req.session.destroy(() => {
-            res.clearCookie('connect.sid'); 
-            res.redirect('http://localhost:5173/'); 
-        });
+        req.session.destroy(); 
+        res.clearCookie('connect.sid'); 
+        res.send('Logout successful');
     });
 });
-
-
-// Rota de Welcome (Verifica Sessão e Retorna Nome)
-app.get('/welcome', isAuthenticated, (req, res) => {
-    const displayName = req.user.display_name || req.user.displayName || 'Usuário'; 
-    return res.send(`Bem-vindo, ${displayName}!`);
+app.get('/welcome', isAuthenticated, (req, res) => { 
+    res.send(`Bem-vindo, ${req.user.display_name || req.user.email || 'Usuário'}!`);
 });
 
 
 // ------------------------------------
-// ROTAS DA API (VÍNCULOS)
+// ROTAS DA API (USANDO KNEX)
 // ------------------------------------
 
-// Rota para listar todos os Vínculos do usuário logado
+// Rota para listar Vínculos
 app.get('/api/vinculos', isAuthenticated, async (req, res) => {
-    const vinculos = req.session.vinculos || [];
-    // Simula a ordenação do DB (data mais recente primeiro)
-    vinculos.sort((a, b) => new Date(b.data_inicio) - new Date(a.data_inicio));
-    res.status(200).json(vinculos);
-});
-
-// Rota de Obter Vínculo por ID (GET /api/vinculos/:id)
-app.get('/api/vinculos/:id', isAuthenticated, (req, res) => {
-    const vinculoId = parseInt(req.params.id);
-    const vinculo = (req.session.vinculos || []).find(v => v.id === vinculoId);
-
-    if (vinculo) {
-        res.json(vinculo);
-    } else {
-        res.status(404).json({ message: 'Vínculo não encontrado' });
+    try {
+        const vinculos = await knex('vinculos').where('userId', req.user.id);
+        res.status(200).json(vinculos);
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: 'Erro ao buscar vínculos no DB.' });
     }
 });
 
-// Rota de Criação de Vínculo (POST /api/vinculos)
-app.post('/api/vinculos', isAuthenticated, (req, res) => {
-    const novoVinculoData = req.body;
-    
-    const newId = (req.session.vinculos || []).reduce((max, vinculo) => Math.max(max, vinculo.id), 0) + 1;
+// Rota de Obter Vínculo por ID
+app.get('/api/vinculos/:id', isAuthenticated, async (req, res) => {
+    const vinculoId = parseInt(req.params.id);
+    try {
+        const vinculo = await knex('vinculos')
+            .where({ id: vinculoId, userId: req.user.id })
+            .first();
 
-    const novoVinculo = {
-        id: newId,
-        nome_empresa: novoVinculoData.nome_empresa,
-        nome_cargo: novoVinculoData.nome_cargo, // NOVO
-        tipo_regime: novoVinculoData.tipo_regime,
-        ente_rpps: novoVinculoData.ente_rpps || null,
-        regime_rpps: novoVinculoData.regime_rpps || null,
-        data_migracao: novoVinculoData.data_migracao || null,
-        data_inicio: novoVinculoData.data_inicio,
-        data_fim: novoVinculoData.data_fim || null,
-    };
-    
-    if (!req.session.vinculos) req.session.vinculos = [];
-    req.session.vinculos.push(novoVinculo);
-    
-    res.status(201).json(novoVinculo);
+        if (vinculo) {
+            res.status(200).json(vinculo);
+        } else {
+            res.status(404).json({ message: 'Vínculo não encontrado.' });
+        }
+    } catch (err) {
+        res.status(500).json({ message: 'Erro ao buscar vínculo no DB.' });
+    }
 });
 
-// Rota de Edição de Vínculo (PUT /api/vinculos/:id)
-app.put('/api/vinculos/:id', isAuthenticated, (req, res) => {
-    const vinculoId = parseInt(req.params.id);
-    const updatedData = req.body;
+// Rota de Criação de Vínculo
+app.post('/api/vinculos', isAuthenticated, async (req, res) => {
+    const newVinculo = { ...req.body, userId: req.user.id };
     
-    const index = (req.session.vinculos || []).findIndex(v => v.id === vinculoId);
+    try {
+        const [newId] = await knex('vinculos').insert(newVinculo);
+        res.status(201).json({ message: 'Vínculo criado com sucesso!', id: newId });
+    } catch (err) {
+        res.status(500).json({ message: 'Erro ao criar vínculo no DB.' });
+    }
+});
 
-    if (index !== -1) {
-        // Atualiza os dados, garantindo os novos campos
-        req.session.vinculos[index] = { 
-            id: vinculoId,
-            nome_empresa: updatedData.nome_empresa,
-            nome_cargo: updatedData.nome_cargo, // NOVO
-            tipo_regime: updatedData.tipo_regime,
-            ente_rpps: updatedData.ente_rpps || null,
-            regime_rpps: updatedData.regime_rpps || null,
-            data_migracao: updatedData.data_migracao || null,
-            data_inicio: updatedData.data_inicio,
-            data_fim: updatedData.data_fim || null,
-        };
+// Rota de Edição de Vínculo
+app.put('/api/vinculos/:id', isAuthenticated, async (req, res) => {
+    const vinculoId = parseInt(req.params.id);
+    
+    try {
+        const updatedCount = await knex('vinculos')
+            .where({ id: vinculoId, userId: req.user.id })
+            .update(req.body);
+
+        if (updatedCount > 0) {
+            res.status(200).json({ message: 'Vínculo atualizado com sucesso!' });
+        } else {
+            res.status(404).json({ message: 'Vínculo não encontrado.' });
+        }
+    } catch (err) {
+        res.status(500).json({ message: 'Erro ao atualizar vínculo no DB.' });
+    }
+});
+
+// Rota de Exclusão de Vínculo
+app.delete('/api/vinculos/:id', isAuthenticated, async (req, res) => { 
+    const vinculoId = parseInt(req.params.id);
+    
+    try {
+        const deletedCount = await knex('vinculos')
+            .where({ id: vinculoId, userId: req.user.id })
+            .del();
+
+        if (deletedCount > 0) {
+            res.status(204).send(); 
+        } else {
+            res.status(404).json({ message: 'Vínculo não encontrado ou já excluído.' });
+        }
+    } catch (err) {
+        res.status(500).json({ message: 'Erro ao excluir vínculo no DB.' });
+    }
+});
+
+
+// Rota para listar Contribuições de um Vínculo
+app.get('/api/vinculos/:id/contribuicoes', isAuthenticated, async (req, res) => {
+    const vinculoId = parseInt(req.params.id);
+    
+    try {
+        const contribuicoes = await knex('contribuicoes')
+            .where('vinculoId', vinculoId)
+            .orderBy('competencia', 'asc');
+            
+        res.status(200).json(contribuicoes);
+    } catch (err) {
+        res.status(500).json({ message: 'Erro ao buscar contribuições no DB.' });
+    }
+});
+
+// Rota para adicionar/atualizar Contribuições EM LOTE
+app.post('/api/vinculos/:id/contribuicoes', isAuthenticated, async (req, res) => {
+    const vinculoId = parseInt(req.params.id);
+    const contributionsToAdd = Array.isArray(req.body) ? req.body : [req.body]; 
+    
+    try {
+        const baseVinculo = await knex('vinculos').where({ id: vinculoId, userId: req.user.id }).first();
+        if (!baseVinculo) {
+            return res.status(404).json({ message: 'Vínculo não encontrado ou não pertence ao usuário.' });
+        }
         
-        res.json(req.session.vinculos[index]);
-    } else {
-        res.status(404).json({ message: 'Vínculo não encontrado' });
+        const tipoRegime = baseVinculo.tipo_regime === 'CLT' ? 'RGPS' : 'RPPS';
+        
+        // Excluir e Inserir (Upsert simplificado) - Apenas dados com valor > 0
+        const dataToInsert = contributionsToAdd
+            .filter(data => data.valor_contribuicao && parseFloat(data.valor_contribuicao) > 0)
+            .map(data => ({
+                vinculoId: vinculoId,
+                competencia: data.competencia, 
+                valor_contribuicao: data.valor_contribuicao,
+                tipo: tipoRegime
+            }));
+
+        // Limpa todas as contribuições existentes
+        await knex('contribuicoes').where('vinculoId', vinculoId).del();
+        
+        if (dataToInsert.length > 0) {
+            await knex('contribuicoes').insert(dataToInsert);
+        }
+
+        res.status(200).json({ message: `${dataToInsert.length} contribuições salvas/atualizadas.`, savedCount: dataToInsert.length });
+    } catch (err) {
+        console.error("Erro ao salvar contribuições:", err);
+        res.status(500).json({ message: 'Erro ao salvar contribuições no DB.' });
     }
 });
 
-// Rota de Exclusão de Vínculo (DELETE /api/vinculos/:id)
-app.delete('/api/vinculos/:id', isAuthenticated, (req, res) => {
+
+// Rota para gerar Contribuições para um Vínculo
+app.post('/api/vinculos/:id/contribuicoes/generate', isAuthenticated, async (req, res) => {
     const vinculoId = parseInt(req.params.id);
     
-    // Encontra o índice do vínculo no array de sessão
-    const initialLength = req.session.vinculos ? req.session.vinculos.length : 0;
-    
-    // Filtra e remove o vínculo com o ID correspondente
-    req.session.vinculos = (req.session.vinculos || []).filter(v => v.id !== vinculoId);
+    try {
+        const vinculo = await knex('vinculos').where({ id: vinculoId, userId: req.user.id }).first();
+        
+        if (!vinculo) {
+            return res.status(404).json({ message: 'Vínculo não encontrado ou não pertence ao usuário.' });
+        }
 
-    if (req.session.vinculos.length < initialLength) {
-        // Se o tamanho diminuiu, o vínculo foi removido com sucesso
-        res.status(204).send(); // 204 No Content é o status padrão para sucesso na exclusão
-    } else {
-        // Se o ID não foi encontrado
-        res.status(404).json({ message: 'Vínculo não encontrado ou já excluído.' });
+        if (!vinculo.data_inicio) {
+            return res.status(400).json({ message: 'A Data de Início do vínculo é obrigatória para a geração.' });
+        }
+
+        const { data_inicio, data_fim } = vinculo;
+        // Chama a função de geração CORRIGIDA
+        const allCompetences = generateCompetences(data_inicio, data_fim);
+
+        const tipoRegime = vinculo.tipo_regime === 'CLT' ? 'RGPS' : 'RPPS';
+        
+        // Busca competências já existentes no DB
+        const existingCompetences = await knex('contribuicoes')
+            .where('vinculoId', vinculoId)
+            .select('competencia');
+        
+        const existingCompetencesMap = new Set(existingCompetences.map(c => c.competencia));
+
+        const dataToInsert = [];
+        
+        // Filtra e prepara para inserção apenas as competências novas (valor 0.00)
+        allCompetences.forEach(comp => {
+            if (!existingCompetencesMap.has(comp)) {
+                dataToInsert.push({
+                    vinculoId: vinculoId,
+                    competencia: comp,
+                    valor_contribuicao: 0.00, 
+                    tipo: tipoRegime
+                });
+            }
+        });
+
+        if (dataToInsert.length > 0) {
+            await knex('contribuicoes').insert(dataToInsert);
+        }
+
+        res.status(200).json({ 
+            message: `${dataToInsert.length} novas competências geradas e adicionadas.`, 
+            generatedCount: dataToInsert.length
+        });
+    } catch (err) {
+        console.error("Erro na geração de competências:", err);
+        res.status(500).json({ message: 'Erro ao gerar competências no DB.' });
     }
 });
+
+
+// Rota para calcular a Média de Contribuições Corrigidas
+app.get('/api/vinculos/:id/calculo/media', isAuthenticated, async (req, res) => {
+    const vinculoId = parseInt(req.params.id);
+    
+    try {
+        const vinculo = await knex('vinculos').where({ id: vinculoId, userId: req.user.id }).first();
+
+        if (!vinculo) {
+            return res.status(404).json({ message: 'Vínculo não encontrado.' });
+        }
+
+        const contribuicoes = await knex('contribuicoes')
+            .where('vinculoId', vinculoId);
+
+        if (contribuicoes.length === 0) {
+            return res.status(200).json({ vinculo: vinculo.nome_empresa, total_competencias: 0, soma_corrigida: 0, media_corrigida: 0, detalhes: [] });
+        }
+
+        let somaCorrigida = 0;
+        const detalhesCorrecao = contribuicoes.map(c => {
+            const valorCorrigido = applyMonetaryCorrection(c.valor_contribuicao, c.competencia);
+            somaCorrigida += valorCorrigido;
+
+            return {
+                competencia: c.competencia.substring(0, 7),
+                valor_original: c.valor_contribuicao,
+                // O fator é calculado com base no valor mockado
+                fator_correcao: (valorCorrigido / c.valor_contribuicao).toFixed(3),
+                valor_corrigido: valorCorrigido
+            };
+        });
+
+        const mediaCorrigida = somaCorrigida / contribuicoes.length;
+
+        res.status(200).json({
+            vinculo: vinculo.nome_empresa,
+            total_competencias: contribuicoes.length,
+            soma_corrigida: somaCorrigida,
+            media_corrigida: mediaCorrigida,
+            detalhes: detalhesCorrecao
+        });
+    } catch (err) {
+         res.status(500).json({ message: 'Erro ao calcular média no DB.' });
+    }
+});
+
 
 // --- Inicialização do Servidor ---
 app.listen(port, () => {
